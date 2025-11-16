@@ -1,0 +1,147 @@
+services:
+  # Infraestructura
+  redis:
+    image: redis:7-alpine
+    container_name: redis
+    ports:
+      - "6379:6379"
+    networks:
+      - dapr-net
+
+  dapr-placement:
+    image: "daprio/placement:latest"
+    container_name: dapr-placement
+    command: ["./placement", "--port", "50006"]
+    ports:
+      - "50006:50006"
+    networks:
+      - dapr-net
+
+  dapr-scheduler:
+    image: "daprio/scheduler:latest"
+    container_name: dapr-scheduler
+    command: ["./scheduler", "--port", "50007", "--etcd-data-dir", "/data"]
+    ports:
+      - "50007:50007"
+    volumes:
+      - "./dapr-etcd-data/:/data"
+    networks:
+      - dapr-net
+
+  # =========================
+  # orders-service + sidecar
+  # =========================
+  orders-service:
+    build:
+      context: ./poc-dapr-spring-oders
+      dockerfile: Dockerfile
+    container_name: poc-dapr-spring-orders
+    environment:
+      - JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0
+    ports:
+      - "8080:8081"        # expone el servicio para pruebas desde el host
+    depends_on:
+      - redis
+      - dapr-placement
+      - dapr-scheduler
+    networks:
+      - dapr-net
+
+  orders-dapr:
+    image: "daprio/daprd:latest"
+    container_name: orders-dapr
+    command: [
+      "./daprd",
+      "-app-id", "orders-service",
+      "-app-port", "8081",
+      "-dapr-http-port", "3500",
+      "-dapr-grpc-port", "50001",
+      "-placement-host-address", "dapr-placement:50006",
+      "-scheduler-host-address", "dapr-scheduler:50007",
+      "-resources-path", "/components",
+      "-config", "/configuration/dapr-config.yaml"
+    ]
+    volumes:
+      - "./components:/components"
+      - "./configuration:/configuration"
+    depends_on:
+      - orders-service
+    # Sidecar comparte namespace de red con el contenedor de la app
+    network_mode: "service:orders-service"
+
+  # ==========================
+  # payments-service + sidecar
+  # ==========================
+  payments-service:
+    build:
+      context: ./poc-dapr-spring-payments
+    container_name: poc-dapr-spring-payments
+    environment:
+      - JAVA_TOOL_OPTIONS=-XX:MaxRAMPercentage=75.0
+    ports:
+      - "8081:8080"        # este servicio escucha en 8080 dentro del contenedor
+    depends_on:
+      - redis
+      - dapr-placement
+      - dapr-scheduler
+    networks:
+      - dapr-net
+
+  payments-dapr:
+    image: "daprio/daprd:latest"
+    container_name: payments-dapr
+    command: [
+      "./daprd",
+      "-app-id", "payments-service",
+      "-app-port", "8080",
+      "-dapr-http-port", "3500",
+      "-dapr-grpc-port", "50002",
+      "-placement-host-address", "dapr-placement:50006",
+      "-scheduler-host-address", "dapr-scheduler:50007",
+      "-resources-path", "/components",
+      "-config", "/configuration/dapr-config.yaml"
+    ]
+    volumes:
+      - "./components:/components"
+      - "./configuration:/configuration"
+    depends_on:
+      - payments-service
+    network_mode: "service:payments-service"
+  
+  notification-service:
+    build:
+      context: ./notification-service
+    container_name: notification-service
+    ports:
+      - "8082:8080"
+    depends_on:
+      - redis
+      - dapr-placement
+      - dapr-scheduler
+    networks:
+      - dapr-net
+
+  notification-dapr:
+    image: "daprio/daprd:latest"
+    container_name: notification-dapr
+    command: [
+        "./daprd",
+        "-app-id", "notification-service",
+        "-app-port", "8080",
+        "-dapr-http-port", "3500",
+        "-dapr-grpc-port", "50003",
+        "-placement-host-address", "dapr-placement:50006",
+        "-scheduler-host-address", "dapr-scheduler:50007",
+        "-resources-path", "/components",
+        "-config", "/configuration/dapr-config.yaml"
+    ]
+    volumes:
+      - "./components:/components"
+      - "./configuration:/configuration"
+    depends_on:
+      - notification-service
+    network_mode: "service:notification-service"
+
+networks:
+  dapr-net:
+    driver: bridge
